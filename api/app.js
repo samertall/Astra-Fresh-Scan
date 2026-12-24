@@ -1,7 +1,7 @@
 import {randomBytes} from 'node:crypto';
 import {PACKS,isPhoto,cleanReport,photoPrompt} from '../lib/core.js';
 const E=process.env, url=()=>E.SUPABASE_URL?.replace(/\/$/,'');
-const accounts=()=>Boolean(url()&&E.SUPABASE_PUBLISHABLE_KEY&&E.SUPABASE_SERVICE_ROLE_KEY);
+const accounts=()=>Boolean(url()&&E.SUPABASE_PUBLISHABLE_KEY&&(E.SUPABASE_SERVICE_ROLE_KEY||E.ASTRA_CREDIT_SECRET));
 const live=()=>accounts()&&E.ENABLE_LIVE_SCANS==='true';
 const payments=()=>accounts()&&E.ENABLE_STRIPE_CHECKOUT==='true'&&Boolean(E.STRIPE_SECRET_KEY&&E.STRIPE_WEBHOOK_SECRET&&E.PUBLIC_APP_URL);
 const json=(res,code,body)=>{res.statusCode=code;res.setHeader('Content-Type','application/json');res.setHeader('Cache-Control','no-store');res.end(JSON.stringify(body))};
@@ -13,7 +13,7 @@ const cookie=(name,val,age)=>name+'='+encodeURIComponent(val)+'; Path=/; HttpOnl
 function session(res,t){res.setHeader('Set-Cookie',[cookie('astra_access',t.access_token,t.expires_in||3600),cookie('astra_refresh',t.refresh_token,2592000)])}
 async function auth(path,body,token){const r=await fetch(url()+'/auth/v1/'+path,{method:body===undefined?'GET':'POST',headers:{apikey:E.SUPABASE_PUBLISHABLE_KEY,'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});const j=await r.json().catch(()=>({}));return{ok:r.ok,data:j}}
 async function current(req,res){if(!accounts())return null;const c=cookies(req);let t=c.astra_access?decodeURIComponent(c.astra_access):null;if(t){const a=await auth('user',undefined,t);if(a.ok&&a.data.email_confirmed_at)return a.data}if(c.astra_refresh){const a=await auth('token?grant_type=refresh_token',{refresh_token:decodeURIComponent(c.astra_refresh)});if(a.ok&&a.data.user?.email_confirmed_at){session(res,a.data);return a.data.user}}return null}
-async function rpc(name,args){const key=E.SUPABASE_SERVICE_ROLE_KEY;const r=await fetch(url()+'/rest/v1/rpc/'+name,{method:'POST',headers:{apikey:key,Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify(args)});if(!r.ok)throw err('Credit service unavailable. Try again later.',503);return r.json()}
+async function rpc(name,args){if(E.ASTRA_CREDIT_SECRET){const r=await fetch(url()+'/functions/v1/astra-credit-service',{method:'POST',headers:{apikey:E.SUPABASE_PUBLISHABLE_KEY,'Content-Type':'application/json','X-Astra-Service-Key':E.ASTRA_CREDIT_SECRET},body:JSON.stringify({name,args})});if(!r.ok)throw err('Credit service unavailable. Try again later.',503);return r.json()}const key=E.SUPABASE_SERVICE_ROLE_KEY;const r=await fetch(url()+'/rest/v1/rpc/'+name,{method:'POST',headers:{apikey:key,Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify(args)});if(!r.ok)throw err('Credit service unavailable. Try again later.',503);return r.json()}
 async function scanAI(req,image,mode,days){
   // Explicit OpenAI API key is optional on Vercel: OIDC can authenticate AI Gateway.
   const direct=Boolean(E.OPENAI_API_KEY);const token=direct?E.OPENAI_API_KEY:E.AI_GATEWAY_API_KEY||req.headers['x-vercel-oidc-token']||E.VERCEL_OIDC_TOKEN;
