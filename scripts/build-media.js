@@ -1,0 +1,10 @@
+import {readFileSync,writeFileSync,readdirSync,mkdirSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+const dir=new URL('../media-parts/',import.meta.url);
+const parts=readdirSync(dir).filter(x=>/^concept-\d{3}$/.test(x)).sort();
+const video=Buffer.concat(parts.map(p=>readFileSync(new URL(p,dir))));
+const expected=readFileSync(new URL('concept.sha256',dir),'utf8').trim();
+if(createHash('sha256').update(video).digest('hex')!==expected)throw new Error('Concept video integrity verification failed');
+mkdirSync(new URL('../public/media/',import.meta.url),{recursive:true});
+writeFileSync(new URL('../public/media/concept-hd.mp4',import.meta.url),video);
+console.log('Verified HD concept video:',video.length,'bytes');

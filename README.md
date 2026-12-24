@@ -12,3 +12,19 @@ Node 22+, npm install, npm run dev, open http://localhost:3000. npm test tests t
 - Update privacy/terms, business contact, and provider disclosures before launch. No app store downloads yet.
 - Visual recommendations are estimates, never measurements or safety guarantees. Real-time AR is not implemented. No photos intentionally persisted by this app.
 - Video is included from the user's attachment with attribution; confirm reuse permission before commercial promotion.
+
+### Checkout activation (Stripe and PayPal)
+
+Production payments are intentionally disabled until the payment accounts are verified, the hosting plan permits commercial use, and separate sandbox tests (with a separate non-production database) are complete. Never put secret keys in source code or chat.
+
+In Vercel project environment settings, set sensitive variables only on the intended environment. For Stripe, use `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `PUBLIC_APP_URL`, then `ENABLE_STRIPE_CHECKOUT=true` after verification. Configure the Stripe endpoint `https://astra-fresh-scan.samertall.com/api/app?action=webhook` for `checkout.session.completed` and `checkout.session.async_payment_succeeded`.
+
+For PayPal, create a dedicated REST application and use `PAYPAL_CLIENT_ID`, `PAYPAL_CLIENT_SECRET`, `PAYPAL_MERCHANT_ID`, `PAYPAL_WEBHOOK_ID`, `PAYPAL_ENV=live`, and `ENABLE_PAYPAL_CHECKOUT=true` after verification. Register `https://astra-fresh-scan.samertall.com/api/app?action=paypal-webhook` for `PAYMENT.CAPTURE.COMPLETED`. The server re-fetches the order, validates merchant, authenticated buyer's Astra account binding, currency, amount and completed capture, and uses an idempotent credit ledger. The same capture never grants credits twice. Sandbox requires `ALLOW_SANDBOX_PAYMENTS=true` outside production only and a separate test database. Refund/reversal reconciliation and support operations need a manual review process before launch.
+
+### Email verification
+
+Set the Supabase Auth Site URL and allowed redirect to `https://astra-fresh-scan.samertall.com`. Configure custom SMTP with verified sending domain for general public users. Supabase's default SMTP is not intended for public signups. Test signup, confirmation, and login with a new email before launch.
+
+### Video
+
+`node scripts/build-media.js` combines the committed media parts and verifies SHA-256, producing the 1080×1350 H.264/AAC promo video from the user's source with an original soundtrack. The player starts muted and provides explicit sound control.

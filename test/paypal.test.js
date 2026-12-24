@@ -1,0 +1,8 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {inspectCapture,inspectOrder,paypalEnabled} from '../lib/paypal.js';
+const user='12345678-1234-1234-1234-123456789abc',merchant='example-merchant';
+const order=()=>({intent:'CAPTURE',status:'COMPLETED',purchase_units:[{custom_id:'astra:'+user+':market',reference_id:'market',payee:{merchant_id:merchant},amount:{currency_code:'USD',value:'2.99'},payments:{captures:[{status:'COMPLETED',id:'CAPTURE12345',amount:{currency_code:'USD',value:'2.99'}}]}}]});
+test('valid PayPal capture grants exact pack',()=>assert.deepEqual(inspectCapture(order(),merchant,user),{p_user:user,p_session:'paypal:CAPTURE12345',p_credits:20}));
+test('incorrect identity, merchant, currency, amount or pending payment rejected',()=>{assert.throws(()=>inspectOrder(order(),'bad',merchant));assert.throws(()=>inspectOrder(order(),user,'wrong'));const a=order();a.purchase_units[0].amount.currency_code='EUR';assert.throws(()=>inspectCapture(a,merchant,user));const b=order();b.purchase_units[0].payments.captures[0].amount.value='0.01';assert.throws(()=>inspectCapture(b,merchant,user));const c=order();c.purchase_units[0].payments.captures[0].status='PENDING';assert.throws(()=>inspectCapture(c,merchant,user))});
+test('sandbox cannot enable production checkout',()=>assert.equal(paypalEnabled({ENABLE_PAYPAL_CHECKOUT:'true',PAYPAL_CLIENT_ID:'id',PAYPAL_CLIENT_SECRET:'secret',PAYPAL_WEBHOOK_ID:'hook',PAYPAL_MERCHANT_ID:'merchant',PUBLIC_APP_URL:'https://example.com',PAYPAL_ENV:'sandbox',VERCEL_ENV:'production',ALLOW_SANDBOX_PAYMENTS:'true'}),false));

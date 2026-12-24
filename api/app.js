@@ -1,9 +1,11 @@
 import {randomBytes} from 'node:crypto';
 import {PACKS,isPhoto,cleanReport,photoPrompt} from '../lib/core.js';
+import {paypalEnabled,paypal} from '../lib/paypal.js';
 const E=process.env, url=()=>E.SUPABASE_URL?.replace(/\/$/,'');
 const accounts=()=>Boolean(url()&&E.SUPABASE_PUBLISHABLE_KEY&&(E.SUPABASE_SERVICE_ROLE_KEY||E.ASTRA_CREDIT_SECRET));
 const live=()=>accounts()&&E.ENABLE_LIVE_SCANS==='true';
-const payments=()=>accounts()&&E.ENABLE_STRIPE_CHECKOUT==='true'&&Boolean(E.STRIPE_SECRET_KEY&&E.STRIPE_WEBHOOK_SECRET&&E.PUBLIC_APP_URL);
+const payments=()=>accounts()&&E.ENABLE_STRIPE_CHECKOUT==='true'&&Boolean(E.STRIPE_SECRET_KEY&&E.STRIPE_WEBHOOK_SECRET&&E.PUBLIC_APP_URL)&&(E.STRIPE_SECRET_KEY.startsWith('sk_live_')||E.STRIPE_SECRET_KEY.startsWith('rk_live_')||(E.VERCEL_ENV!=='production'&&E.ALLOW_SANDBOX_PAYMENTS==='true'));
+const pp=()=>accounts()&&paypalEnabled(E);
 const json=(res,code,body)=>{res.statusCode=code;res.setHeader('Content-Type','application/json');res.setHeader('Cache-Control','no-store');res.end(JSON.stringify(body))};
 const err=(msg,status=400)=>Object.assign(new Error(msg),{status});
 async function raw(req,limit=3_000_000){const chunks=[];let n=0;for await(const c of req){n+=c.length;if(n>limit)throw err('Request too large.',413);chunks.push(c)}return Buffer.concat(chunks)}
@@ -28,20 +30,21 @@ function trustedOrigin(req){const origin=req.headers.origin;if(!origin)return tr
 export default async function handler(req,res){
  const action=new URL(req.url,'https://localhost').searchParams.get('action');
  try{
+  if(action==='paypal-webhook'){if(req.method!=='POST')return json(res,405,{error:'Method not allowed.'});if(!pp())return json(res,503,{error:'PayPal not configured.'});const event=await input(req);const credit=await paypal(E).webhook(event,req.headers);if(credit)await rpc('astra_fulfill',credit);return json(res,200,{received:true});}
   if(action==='webhook'){
     if(req.method!=='POST')return json(res,405,{error:'Method not allowed.'});if(!payments())return json(res,503,{error:'Payments not configured.'});
     const stripe=await stripeClient();let event;try{event=stripe.webhooks.constructEvent(await raw(req,1_000_000),req.headers['stripe-signature'],E.STRIPE_WEBHOOK_SECRET)}catch{return json(res,400,{error:'Invalid webhook signature.'})}
-    if(['checkout.session.completed','checkout.session.async_payment_succeeded'].includes(event.type)){const s=event.data.object,p=PACKS[s.metadata?.pack],uid=s.metadata?.user_id;if(s.payment_status==='paid'&&p&&/^[0-9a-f-]{36}$/i.test(uid||'')&&s.currency==='usd'&&s.amount_total===p.cents&&s.mode==='payment'){await rpc('astra_fulfill',{p_user:uid,p_session:s.id,p_credits:p.credits})}}return json(res,200,{received:true});
+    if(['checkout.session.completed','checkout.session.async_payment_succeeded'].includes(event.type)){const s=event.data.object,p=PACKS[s.metadata?.pack],uid=s.metadata?.user_id;if(s.payment_status==='paid'&&p&&/^[0-9a-f-]{36}$/i.test(uid||'')&&s.currency==='usd'&&s.amount_total===p.cents&&s.mode==='payment'&&s.metadata?.product==='astra-fresh-scan'){await rpc('astra_fulfill',{p_user:uid,p_session:s.id,p_credits:p.credits})}}return json(res,200,{received:true});
   }
   if(req.method==='POST'&&!trustedOrigin(req))return json(res,403,{error:'Invalid request origin.'});
-  if(action==='status'&&req.method==='GET'){const u=await current(req,res);return json(res,200,{accounts:accounts(),live:live(),payments:payments(),user:u?{email:u.email,credits:await rpc('astra_balance',{p_user:u.id})}:null})}
+  if(action==='status'&&req.method==='GET'){const u=await current(req,res);return json(res,200,{accounts:accounts(),live:live(),payments:payments()||pp(),paymentMethods:{stripe:payments(),paypal:pp()},user:u?{email:u.email,credits:await rpc('astra_balance',{p_user:u.id})}:null})}
   if(req.method!=='POST')return json(res,405,{error:'Method not allowed.'});
   if(action==='logout'){res.setHeader('Set-Cookie',[cookie('astra_access','',0),cookie('astra_refresh','',0)]);return json(res,200,{ok:true})}
   if(!accounts())return json(res,503,{error:'Account service is not configured yet.'});
   const b=await input(req);
   if(action==='signup'||action==='login'){
     if(typeof b.email!=='string'||typeof b.password!=='string'||b.email.length>254||b.password.length>128||b.password.length<8)throw err('Please enter a valid email and password (8+ characters).');
-    const a=await auth(action==='signup'?'signup':'token?grant_type=password',{email:b.email.trim(),password:b.password});if(!a.ok)throw err(action==='signup'?'Could not create account. Check the details or try signing in.':'Could not sign in. Check your email verification and password.',401);if(a.data.access_token&&a.data.user?.email_confirmed_at){session(res,a.data);return json(res,200,{ok:true})}if(action==='signup')return json(res,200,{confirmation:true});throw err('Please verify your email first.',401);
+    const a=await auth(action==='signup'?'signup?redirect_to='+encodeURIComponent(E.PUBLIC_APP_URL||'https://astra-fresh-scan.samertall.com'):'token?grant_type=password',{email:b.email.trim(),password:b.password});if(!a.ok)throw err(action==='signup'?'Could not create account. Check the details or try signing in.':'Could not sign in. Check your email verification and password.',401);if(a.data.access_token&&a.data.user?.email_confirmed_at){session(res,a.data);return json(res,200,{ok:true})}if(action==='signup')return json(res,200,{confirmation:true});throw err('Please verify your email first.',401);
   }
   const u=await current(req,res);if(!u)throw err('Sign in with a verified account first.',401);
   if(action==='scan'){
@@ -50,9 +53,11 @@ export default async function handler(req,res){
     const id=crypto.randomUUID();const reserved=await rpc('astra_reserve',{p_user:u.id,p_id:id,p_daily_limit:Math.min(500,Math.max(1,Number(E.DAILY_SCAN_LIMIT)||100))});if(reserved!=='ok')throw err(reserved==='empty'?'No scan credits remaining.':'Daily scan capacity reached. Try again tomorrow.',reserved==='empty'?402:429);
     try{const report=await scanAI(req,b.image,b.mode,b.days);await rpc('astra_finish',{p_id:id,p_success:true});return json(res,200,{report})}catch(e){try{await rpc('astra_finish',{p_id:id,p_success:false})}catch{throw err('Analysis failed; contact support to restore the credit.',503)}throw e}
   }
+  if(action==='paypal-create'){if(!pp())throw err('PayPal checkout is not activated yet.',503);return json(res,200,{url:await paypal(E).create(u.id,b.pack)});}
+  if(action==='paypal-capture'){if(!pp())throw err('PayPal checkout is not activated yet.',503);const credit=await paypal(E).capture(b.orderId,u.id);await rpc('astra_fulfill',credit);return json(res,200,{ok:true});}
   if(action==='checkout'){
     if(!payments())throw err('Paid checkout is not activated yet.',503);const p=PACKS[b.pack];if(!p)throw err('Unknown scan pack.');
-    const stripe=await stripeClient();const base=E.PUBLIC_APP_URL.replace(/\/$/,'');const session=await stripe.checkout.sessions.create({mode:'payment',customer_email:u.email,line_items:[{quantity:1,price_data:{currency:'usd',unit_amount:p.cents,product_data:{name:'Astra Fresh Scan · '+p.name}}}],metadata:{user_id:u.id,pack:b.pack},success_url:base+'/?checkout=success#plans',cancel_url:base+'/#plans',integration_identifier:'astra-fresh-'+Array.from(randomBytes(8),n=>String.fromCharCode(97+n%26)).join('')});return json(res,200,{url:session.url});
+    const stripe=await stripeClient();const base=E.PUBLIC_APP_URL.replace(/\/$/,'');const session=await stripe.checkout.sessions.create({mode:'payment',customer_email:u.email,line_items:[{quantity:1,price_data:{currency:'usd',unit_amount:p.cents,product_data:{name:'Astra Fresh Scan · '+p.name}}}],metadata:{user_id:u.id,pack:b.pack,product:'astra-fresh-scan'},success_url:base+'/?checkout=success#plans',cancel_url:base+'/#plans',integration_identifier:'astra-fresh-'+Array.from(randomBytes(8),n=>String.fromCharCode(97+n%26)).join('')});return json(res,200,{url:session.url});
   }
   return json(res,404,{error:'Unknown action.'});
  }catch(e){return json(res,e.status||500,{error:e.status?e.message:'Service temporarily unavailable. Please try again.'})}
