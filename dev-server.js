@@ -1,0 +1,3 @@
+import http from 'node:http';import {readFile} from 'node:fs/promises';import path from 'node:path';import handler from './api/app.js';
+const root=path.resolve('public'), types={'.html':'text/html','.css':'text/css','.js':'text/javascript','.svg':'image/svg+xml','.webp':'image/webp','.mp4':'video/mp4'};
+http.createServer(async(req,res)=>{if(req.url.startsWith('/api/app'))return handler(req,res);try{const p=path.resolve(root,'.'+new URL(req.url,'http://localhost').pathname.replace(/^\/$/,'/index.html'));if(!p.startsWith(root+path.sep))throw Error();const f=await readFile(p);res.setHeader('Content-Type',types[path.extname(p)]||'application/octet-stream');res.end(f)}catch{res.statusCode=404;res.end('Not found')}}).listen(3000,()=>console.log('http://localhost:3000'));
