@@ -1,10 +1,10 @@
-import {randomBytes} from 'node:crypto';
-import {PACKS,isPhoto,cleanReport,photoPrompt} from '../lib/core.js';
+import {isPhoto,cleanReport,photoPrompt} from '../lib/core.js';
 import {paypalEnabled,paypal} from '../lib/paypal.js';
+import {stripeEnabled,stripeFulfillment,checkoutParams,getPack,checkoutId} from '../lib/stripe.js';
 const E=process.env, url=()=>E.SUPABASE_URL?.replace(/\/$/,'');
 const accounts=()=>Boolean(url()&&E.SUPABASE_PUBLISHABLE_KEY&&(E.SUPABASE_SERVICE_ROLE_KEY||E.ASTRA_CREDIT_SECRET));
 const live=()=>accounts()&&E.ENABLE_LIVE_SCANS==='true';
-const payments=()=>accounts()&&E.ENABLE_STRIPE_CHECKOUT==='true'&&Boolean(E.STRIPE_SECRET_KEY&&E.STRIPE_WEBHOOK_SECRET&&E.PUBLIC_APP_URL)&&(E.STRIPE_SECRET_KEY.startsWith('sk_live_')||E.STRIPE_SECRET_KEY.startsWith('rk_live_')||(E.VERCEL_ENV!=='production'&&E.ALLOW_SANDBOX_PAYMENTS==='true'));
+const payments=()=>accounts()&&stripeEnabled(E);
 const pp=()=>accounts()&&paypalEnabled(E);
 const json=(res,code,body)=>{res.statusCode=code;res.setHeader('Content-Type','application/json');res.setHeader('Cache-Control','no-store');res.end(JSON.stringify(body))};
 const err=(msg,status=400)=>Object.assign(new Error(msg),{status});
@@ -34,7 +34,7 @@ export default async function handler(req,res){
   if(action==='webhook'){
     if(req.method!=='POST')return json(res,405,{error:'Method not allowed.'});if(!payments())return json(res,503,{error:'Payments not configured.'});
     const stripe=await stripeClient();let event;try{event=stripe.webhooks.constructEvent(await raw(req,1_000_000),req.headers['stripe-signature'],E.STRIPE_WEBHOOK_SECRET)}catch{return json(res,400,{error:'Invalid webhook signature.'})}
-    if(['checkout.session.completed','checkout.session.async_payment_succeeded'].includes(event.type)){const s=event.data.object,p=PACKS[s.metadata?.pack],uid=s.metadata?.user_id;if(s.payment_status==='paid'&&p&&/^[0-9a-f-]{36}$/i.test(uid||'')&&s.currency==='usd'&&s.amount_total===p.cents&&s.mode==='payment'&&s.metadata?.product==='astra-fresh-scan'){await rpc('astra_fulfill',{p_user:uid,p_session:s.id,p_credits:p.credits})}}return json(res,200,{received:true});
+    if(['checkout.session.completed','checkout.session.async_payment_succeeded'].includes(event.type)&&event.data?.object?.metadata?.product==='astra-fresh-scan'){const s=await stripe.checkout.sessions.retrieve(event.data.object.id,{expand:['line_items']});const grant=stripeFulfillment(E,s);if(grant)await rpc('astra_fulfill',grant);else if(s.payment_status==='paid')throw err('Payment requires review before credits can be issued.',409)}return json(res,200,{received:true});
   }
   if(req.method==='POST'&&!trustedOrigin(req))return json(res,403,{error:'Invalid request origin.'});
   if(action==='status'&&req.method==='GET'){const u=await current(req,res);return json(res,200,{accounts:accounts(),live:live(),payments:payments()||pp(),paymentMethods:{stripe:payments(),paypal:pp()},user:u?{email:u.email,credits:await rpc('astra_balance',{p_user:u.id})}:null})}
@@ -56,8 +56,8 @@ export default async function handler(req,res){
   if(action==='paypal-create'){if(!pp())throw err('PayPal checkout is not activated yet.',503);return json(res,200,{url:await paypal(E).create(u.id,b.pack)});}
   if(action==='paypal-capture'){if(!pp())throw err('PayPal checkout is not activated yet.',503);const credit=await paypal(E).capture(b.orderId,u.id);await rpc('astra_fulfill',credit);return json(res,200,{ok:true});}
   if(action==='checkout'){
-    if(!payments())throw err('Paid checkout is not activated yet.',503);const p=PACKS[b.pack];if(!p)throw err('Unknown scan pack.');
-    const stripe=await stripeClient();const base=E.PUBLIC_APP_URL.replace(/\/$/,'');const session=await stripe.checkout.sessions.create({mode:'payment',customer_email:u.email,line_items:[{quantity:1,price_data:{currency:'usd',unit_amount:p.cents,product_data:{name:'Astra Fresh Scan · '+p.name}}}],metadata:{user_id:u.id,pack:b.pack,product:'astra-fresh-scan'},success_url:base+'/?checkout=success#plans',cancel_url:base+'/#plans',integration_identifier:'astra-fresh-'+Array.from(randomBytes(8),n=>String.fromCharCode(97+n%26)).join('')});return json(res,200,{url:session.url});
+    if(!payments())throw err('Paid checkout is not activated yet.',503);if(!getPack(b.pack)||!checkoutId(b.attempt))throw err('Invalid checkout request.');
+    const stripe=await stripeClient();const params=checkoutParams(E,u,b.pack,b.attempt);const session=await stripe.checkout.sessions.create(params,{idempotencyKey:'astra:'+u.id+':'+b.pack+':'+b.attempt});return json(res,200,{url:session.url});
   }
   return json(res,404,{error:'Unknown action.'});
  }catch(e){return json(res,e.status||500,{error:e.status?e.message:'Service temporarily unavailable. Please try again.'})}
